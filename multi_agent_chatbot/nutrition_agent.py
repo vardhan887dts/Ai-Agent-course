@@ -1,7 +1,9 @@
+import json
 import os
 from pathlib import Path
 
 import chromadb
+import httpx
 from agents import (
     Agent,
     GuardrailFunctionOutput,
@@ -10,9 +12,61 @@ from agents import (
     TResponseInputItem,
     function_tool,
     input_guardrail,
+    set_default_openai_api,
+    set_default_openai_client,
+    set_tracing_disabled,
 )
 from agents.mcp import MCPServerStreamableHttp
+from openai import AsyncOpenAI
 from pydantic import BaseModel
+
+
+class _GeminiThoughtTransport(httpx.AsyncHTTPTransport):
+    """Inject Gemini's thought_signature bypass onto replayed tool calls so multi-turn Chat Completions work."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chat/completions") and request.content:
+            try:
+                body = json.loads(request.content.decode("utf-8"))
+                changed = False
+                for msg in body.get("messages", []):
+                    for tc in msg.get("tool_calls") or []:
+                        if "extra_content" not in tc:
+                            tc["extra_content"] = {
+                                "google": {"thought_signature": "skip_thought_signature_validator"}
+                            }
+                            changed = True
+                if changed:
+                    new_bytes = json.dumps(body).encode("utf-8")
+                    headers = [(k, v) for k, v in request.headers.raw if k.lower() != b"content-length"]
+                    headers.append((b"content-length", str(len(new_bytes)).encode("ascii")))
+                    request = httpx.Request(request.method, request.url, headers=headers, content=new_bytes)
+            except Exception:
+                pass
+        return await super().handle_async_request(request)
+
+
+def _configure_llm_client() -> None:
+    """Configure an OpenAI-compatible endpoint (such as Gemini) when OPENAI_BASE_URL or a non-sk key is used."""
+    api_key = os.environ.get("OPENAI_API_KEY", "")
+    base_url = os.environ.get("OPENAI_BASE_URL") or (
+        "https://generativelanguage.googleapis.com/v1beta/openai/"
+        if api_key and not api_key.startswith("sk-")
+        else None
+    )
+    if not base_url:
+        return
+
+    http_client = httpx.AsyncClient(transport=_GeminiThoughtTransport(), timeout=90.0)
+    set_default_openai_client(
+        AsyncOpenAI(base_url=base_url, api_key=api_key, http_client=http_client),
+        use_for_tracing=False,
+    )
+    set_default_openai_api("chat_completions")
+    set_tracing_disabled(True)
+
+
+_configure_llm_client()
 
 # This is the same code as in the rag.ipynb notebook
 
