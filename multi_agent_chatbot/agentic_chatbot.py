@@ -2,11 +2,12 @@ import os
 
 import chainlit as cl
 import dotenv
+
+dotenv.load_dotenv()
+
 from agents import InputGuardrailTripwireTriggered, Runner, SQLiteSession
 from nutrition_agent import exa_search_mcp, nutrition_agent
 from openai.types.responses import ResponseTextDeltaEvent
-
-dotenv.load_dotenv()
 
 
 @cl.on_chat_start
@@ -45,11 +46,7 @@ async def on_message(message: cl.Message):
         ):
             with cl.Step(name=f"{event.data.item.name}", type="tool") as step:
                 step.input = event.data.item.arguments
-                print(
-                    f"\nTool call: {
-                        event.data.item.name} with args: {
-                        event.data.item.arguments}"
-                )
+                print(f"\nTool call: {event.data.item.name} with args: {event.data.item.arguments}")
 
     await msg.update()
 
